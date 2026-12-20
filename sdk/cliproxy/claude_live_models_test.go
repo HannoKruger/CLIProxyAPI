@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
@@ -123,5 +125,46 @@ func TestClaudeRegistrationPublishesOnlyTheLiveModels(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("registered models = %v, want %v", got, want)
+	}
+}
+
+func TestClaudeLiveModelsRefreshOnlyWhenAListingFindsThemStale(t *testing.T) {
+	var fetches atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		fetches.Add(1)
+		_, _ = writer.Write([]byte(`{"data":[{"id":"claude-served"}]}`))
+	}))
+	defer server.Close()
+	manager := coreauth.NewManager(nil, nil, nil)
+	service := &Service{cfg: &config.Config{}, coreManager: manager}
+	auth, errRegister := manager.Register(context.Background(), &coreauth.Auth{
+		ID: t.Name(), Provider: "claude", Attributes: map[string]string{"api_key": "sk-ant-api03-key", "base_url": server.URL},
+	})
+	if errRegister != nil {
+		t.Fatal(errRegister)
+	}
+	t.Cleanup(func() {
+		GlobalModelRegistry().UnregisterClient(auth.ID)
+		storeClaudeLiveModelIDs(auth.ID, nil)
+		claudeLiveModelsRefresh.lastAttempt = time.Time{}
+	})
+
+	registry.OnModelsListed(service.refreshClaudeLiveModelsOnListing)
+	t.Cleanup(func() { registry.OnModelsListed(nil) })
+	registry.NotifyModelsListed(context.Background())
+	registry.NotifyModelsListed(context.Background())
+	if got := fetches.Load(); got != 1 {
+		t.Fatalf("fetches after two listings ten minutes apart at most = %d, want 1", got)
+	}
+	if got := modelIDs(GlobalModelRegistry().GetModelsForClient(auth.ID)); !slices.Equal(got, []string{"claude-served"}) {
+		t.Fatalf("registered models = %v", got)
+	}
+
+	claudeLiveModelsRefresh.Lock()
+	claudeLiveModelsRefresh.lastAttempt = time.Now().Add(-claudeLiveModelsMaxAge)
+	claudeLiveModelsRefresh.Unlock()
+	registry.NotifyModelsListed(context.Background())
+	if got := fetches.Load(); got != 2 {
+		t.Fatalf("fetches after a stale listing = %d, want 2", got)
 	}
 }

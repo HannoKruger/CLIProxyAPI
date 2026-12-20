@@ -12,16 +12,17 @@ import (
 	"time"
 
 	claudeauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/claude"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
 
 const (
-	claudeLiveModelsRefreshInterval = time.Hour
-	claudeLiveModelsFetchTimeout    = 30 * time.Second
-	claudeDefaultBaseURL            = "https://api.anthropic.com"
-	claudeOAuthTokenPrefix          = "sk-ant-oat"
+	claudeLiveModelsMaxAge       = 10 * time.Minute
+	claudeLiveModelsFetchTimeout = 10 * time.Second
+	claudeDefaultBaseURL         = "https://api.anthropic.com"
+	claudeOAuthTokenPrefix       = "sk-ant-oat"
 )
 
 // claudeLiveModelIDsByAuth holds, per Claude credential, the model ids Anthropic's
@@ -121,17 +122,30 @@ func fetchClaudeModelIDs(ctx context.Context, client *http.Client, baseURL, cred
 	return ids, nil
 }
 
-func (s *Service) runClaudeLiveModelRefresh(ctx context.Context) {
-	ticker := time.NewTicker(claudeLiveModelsRefreshInterval)
-	defer ticker.Stop()
-	for {
-		s.refreshClaudeLiveModels(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
+var claudeLiveModelsRefresh = struct {
+	sync.Mutex
+	lastAttempt time.Time
+}{}
+
+// startClaudeLiveModels fetches the lists once at startup, then again only when a
+// client lists models and the last attempt is older than claudeLiveModelsMaxAge.
+func (s *Service) startClaudeLiveModels(ctx context.Context) {
+	go s.refreshClaudeLiveModelsIfOlderThan(ctx, 0)
+	registry.OnModelsListed(s.refreshClaudeLiveModelsOnListing)
+}
+
+func (s *Service) refreshClaudeLiveModelsOnListing(requestCtx context.Context) {
+	s.refreshClaudeLiveModelsIfOlderThan(context.WithoutCancel(requestCtx), claudeLiveModelsMaxAge)
+}
+
+func (s *Service) refreshClaudeLiveModelsIfOlderThan(ctx context.Context, maxAge time.Duration) {
+	claudeLiveModelsRefresh.Lock()
+	defer claudeLiveModelsRefresh.Unlock()
+	if !claudeLiveModelsRefresh.lastAttempt.IsZero() && time.Since(claudeLiveModelsRefresh.lastAttempt) < maxAge {
+		return
 	}
+	claudeLiveModelsRefresh.lastAttempt = time.Now()
+	s.refreshClaudeLiveModels(ctx)
 }
 
 func (s *Service) refreshClaudeLiveModels(ctx context.Context) {

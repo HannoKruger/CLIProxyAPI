@@ -238,7 +238,7 @@ func (s *Service) Run(ctx context.Context) error {
 	if !homeEnabled {
 		go s.runAntigravityModelRefresh(ctx)
 	}
-	go s.runClaudeLiveModelRefresh(ctx)
+	s.startClaudeLiveModels(ctx)
 
 	select {
 	case <-ctx.Done():
