@@ -20,6 +20,7 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Merge upstream main
         id: merge
@@ -46,6 +47,9 @@ jobs:
           go build -o /tmp/cli-proxy-api ./cmd/server
           go test ./sdk/cliproxy/... ./internal/registry/... ./internal/runtime/executor/...
 
+      # Upstream code runs during build and test, so only this step sees the write token.
       - name: Push, which makes Dokploy redeploy
         if: steps.merge.outputs.changed == 'true'
-        run: git push origin main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
